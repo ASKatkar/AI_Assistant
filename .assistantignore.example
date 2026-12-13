@@ -1,0 +1,10 @@
+.git/
+.venv/
+__pycache__/
+*.pyc
+*.key
+*.pem
+.env
+*.db
+*.db-wal
+*.db-shm

@@ -1,0 +1,37 @@
+ollama:
+  base_url: http://127.0.0.1:11434
+  chat_model: qwen2.5:3b
+  embed_model: all-minilm
+  keep_alive: 5m
+  num_ctx: 4096
+  timeout_seconds: 120.0
+storage:
+  db_path: data/assistant.db
+  profile_path: data/memory/profile.md
+  notes_dir: data/notes
+  ignore_file: .assistantignore
+  allowed_roots:
+  - data/notes
+  - data/memory
+privacy:
+  offline_mode: false
+  confirm_web_queries: true
+  web_cache_ttl_hours: 24
+  max_web_results: 3
+  max_web_chars_per_page: 1500
+  blocked_patterns:
+  - C:\Users
+  - C:/Users
+  - password
+  - secret
+  - api_key
+  - token
+voice:
+  enabled: true
+  model: tiny.en
+  device: cpu
+  compute_type: int8
+  language: en
+persona:
+  name: ""
+  style: calm_copilot

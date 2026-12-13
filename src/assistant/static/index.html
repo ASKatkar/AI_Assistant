@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Personal AI Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body data-state="standby">
+  <!-- Minimal Top Bar -->
+  <header class="top-bar">
+    <div class="top-group">
+      <button id="offline-toggle" class="pill-btn" title="Toggle offline privacy lock">
+        <span class="status-dot" id="network-dot"></span>
+        <span id="network-label">Online Mode</span>
+      </button>
+      <span id="model-badge" class="pill-muted">qwen2.5:3b</span>
+      <button id="tts-toggle" class="pill-btn" title="Toggle spoken voice reply (browser local TTS)">
+        <span id="tts-label">Voice Reply: Off</span>
+      </button>
+    </div>
+
+    <div class="top-group">
+      <button class="pill-btn drawer-trigger" data-tab="memories">Memories</button>
+      <button class="pill-btn drawer-trigger" data-tab="tasks">Tasks</button>
+      <button class="pill-btn drawer-trigger" data-tab="notes">Notes</button>
+      <button class="pill-btn drawer-trigger" data-tab="audit">Audit</button>
+    </div>
+  </header>
+
+  <!-- Center Stage: Character Orb + Answer Overlay -->
+  <main class="stage">
+    <section class="orb-wrapper" id="orb-wrapper">
+      <div class="orb-stage" id="orb-btn" title="Click or press Space to speak">
+        <div class="orb-aura"></div>
+        <span class="orb-spark s1"></span>
+        <span class="orb-spark s2"></span>
+        <span class="orb-spark s3"></span>
+        <span class="orb-spark s4"></span>
+
+        <div class="orb-sphere">
+          <div class="orb-glass-highlight"></div>
+          <svg class="orb-face" viewBox="0 0 160 160" aria-hidden="true">
+            <defs>
+              <linearGradient id="eyeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#e8eeff" />
+                <stop offset="100%" stop-color="#9ca6d8" />
+              </linearGradient>
+              <filter id="eyeGlow" x="-30%" y="-30%" width="160%" height="160%">
+                <feGaussianBlur stdDeviation="2.2" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+
+            <!-- STANDBY: calm downward closed curves -->
+            <g class="face-group face-standby" filter="url(#eyeGlow)">
+              <path d="M 42 78 Q 56 90 70 78" fill="none" stroke="url(#eyeGrad)" stroke-width="7.5" stroke-linecap="round" />
+              <path d="M 90 78 Q 104 90 118 78" fill="none" stroke="url(#eyeGrad)" stroke-width="7.5" stroke-linecap="round" />
+            </g>
+
+            <!-- LISTENING: tall vertical rounded pill eyes -->
+            <g class="face-group face-listening" filter="url(#eyeGlow)">
+              <rect x="46" y="54" width="17" height="40" rx="8.5" fill="url(#eyeGrad)" />
+              <rect x="85" y="54" width="17" height="40" rx="8.5" fill="url(#eyeGrad)" />
+            </g>
+
+            <!-- THINKING: narrow slightly arched eyes -->
+            <g class="face-group face-thinking" filter="url(#eyeGlow)">
+              <path d="M 41 80 Q 55 73 68 78" fill="none" stroke="url(#eyeGrad)" stroke-width="8.5" stroke-linecap="round" />
+              <path d="M 92 78 Q 105 73 119 80" fill="none" stroke="url(#eyeGrad)" stroke-width="8.5" stroke-linecap="round" />
+            </g>
+
+            <!-- SPEAKING: vertical pill eyes + animated soundwave arcs -->
+            <g class="face-group face-speaking" filter="url(#eyeGlow)">
+              <rect x="52" y="59" width="15" height="36" rx="7.5" fill="url(#eyeGrad)" />
+              <rect x="93" y="59" width="15" height="36" rx="7.5" fill="url(#eyeGrad)" />
+              <g class="wave-arcs" fill="none" stroke="url(#eyeGrad)" stroke-linecap="round">
+                <path class="wave-inner" d="M 42 66 Q 36 77 42 88" stroke-width="4" opacity="0.85" />
+                <path class="wave-outer" d="M 32 60 Q 24 77 32 94" stroke-width="3" opacity="0.45" />
+                <path class="wave-inner" d="M 75 72 Q 73 77 75 82" stroke-width="3.5" opacity="0.7" />
+                <path class="wave-inner" d="M 85 72 Q 87 77 85 82" stroke-width="3.5" opacity="0.7" />
+                <path class="wave-inner" d="M 118 66 Q 124 77 118 88" stroke-width="4" opacity="0.85" />
+                <path class="wave-outer" d="M 128 60 Q 136 77 128 94" stroke-width="3" opacity="0.45" />
+              </g>
+            </g>
+
+            <!-- HELPFUL: happy upward curves -->
+            <g class="face-group face-helpful" filter="url(#eyeGlow)">
+              <path d="M 42 84 Q 56 66 70 84" fill="none" stroke="url(#eyeGrad)" stroke-width="7.5" stroke-linecap="round" />
+              <path d="M 90 84 Q 104 66 118 84" fill="none" stroke="url(#eyeGrad)" stroke-width="7.5" stroke-linecap="round" />
+            </g>
+
+            <!-- CONFUSED: tall left eye + tilted brow + round dot -->
+            <g class="face-group face-confused" filter="url(#eyeGlow)">
+              <rect x="46" y="56" width="16" height="40" rx="8" fill="url(#eyeGrad)" />
+              <path d="M 90 61 L 112 69" stroke="url(#eyeGrad)" stroke-width="6.5" stroke-linecap="round" />
+              <circle cx="101" cy="86" r="8" fill="url(#eyeGrad)" />
+            </g>
+          </svg>
+        </div>
+      </div>
+      <div class="state-caption" id="state-label">STANDBY</div>
+    </section>
+
+    <!-- Text Answer Overlay (above bottom bar) -->
+    <section class="answer-card hidden" id="answer-card">
+      <div class="answer-header">
+        <span class="answer-question" id="answer-question"></span>
+        <button class="icon-close" id="clear-answer" title="Minimize to standby">×</button>
+      </div>
+      <div class="answer-body" id="answer-body"></div>
+      <div class="answer-prompts" id="answer-prompts"></div>
+      <div class="answer-sources" id="answer-sources"></div>
+    </section>
+  </main>
+
+  <!-- Bottom-Center Neon Search/Prompt Bar (exact match to design) -->
+  <footer class="bottom-dock">
+    <form class="search-bar" id="chat-form" autocomplete="off">
+      <input
+        id="chat-input"
+        class="search-input"
+        type="text"
+        placeholder="Ask what you're thinking..."
+        aria-label="Ask your assistant"
+      />
+      <button
+        type="button"
+        id="mic-btn"
+        class="mic-btn"
+        title="Hold or press Space to speak"
+        aria-label="Voice input"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+          <path d="M5 10a7 7 0 0 0 14 0"></path>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+      </button>
+      <button type="submit" id="send-btn" class="sparkle-btn" title="Send (Enter)" aria-label="Send">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+          <path d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z" />
+          <circle cx="19.5" cy="4.5" r="1.3" />
+        </svg>
+      </button>
+      <button type="button" id="stop-btn" class="stop-btn hidden" title="Stop answer (Esc)" aria-label="Stop generating">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+          <rect x="6" y="6" width="12" height="12" rx="2.5" />
+        </svg>
+      </button>
+    </form>
+    <div class="bar-hint" id="bar-hint">Press <strong>Space</strong> to speak · Type and press <strong>Enter</strong></div>
+  </footer>
+
+  <!-- Slide-over Drawer for Memories / Tasks / Notes / Audit -->
+  <aside class="drawer hidden" id="drawer">
+    <div class="drawer-header">
+      <h2 id="drawer-title">Memories</h2>
+      <button class="icon-close" id="close-drawer">×</button>
+    </div>
+    <div class="drawer-content" id="drawer-content"></div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

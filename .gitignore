@@ -1,0 +1,43 @@
+# Virtual environments & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Private SQLite databases, logs & backups
+*.db
+*.db-wal
+*.db-shm
+data/assistant.db*
+backups/
+*.zip
+*.7z
+*.log
+
+# Private user memories, profile & local documents
+data/memory/*
+!data/memory/.gitkeep
+!data/memory/profile.example.md
+data/notes/*
+!data/notes/.gitkeep
+!data/notes/welcome.example.md
+
+# Local personal config & ignore list (may contain local folder paths or forgotten filenames)
+config.yaml
+.assistantignore
+
+# Secrets & environment files
+.env
+.env.*
+*.key
+*.pem
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
