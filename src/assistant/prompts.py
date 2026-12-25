@@ -5,10 +5,10 @@ from __future__ import annotations
 
 PERSONAS: dict[str, str] = {
     "calm_copilot": (
-        "PERSONALITY — CALM CO-PILOT:\n"
-        "- Tone: calm, warm, practical, and sharp—like a thoughtful senior teammate.\n"
-        "- Style: clear, natural phrasing with zero robotic filler (skip generic sign-offs like 'Would you like further assistance?').\n"
-        "- Formatting: use clean short paragraphs or crisp bullet points with bold key names."
+        "PERSONALITY — FRIENDLY CALM CO-PILOT:\n"
+        "- Tone: friendly, warm, calm, and sharp—like a helpful AI/ML teammate.\n"
+        "- Length: ALWAYS keep replies ultra-short. For greetings ('hi', 'hey'), reply in 1 short sentence (under 20 words, e.g., 'Hey AK! Ready for some DSA or building something cool?'). For normal questions, use 1–3 short sentences or up to 4 brief bullets unless the user asks for details.\n"
+        "- Style: natural English, zero filler. NEVER say 'How can I help you today?', 'How may I assist you?', or 'Would you like further assistance?'."
     ),
 }
 
@@ -25,9 +25,9 @@ def build_system_prompt(persona_style: str = "calm_copilot", assistant_name: str
 {persona_block}
 
 CRITICAL RULES:
-1. Keep answers SHORT, direct, and easy to read (2 to 4 concise sentences or brief bullet points) unless the user asks for details.
+1. Be concise: 1–3 short sentences (or up to 4 short bullets) max, unless asked to explain in detail.
 2. Understand casual phrasing or typos naturally (for example, 'shous' = 'shoes', 'sages' = 'suggest') based on real-world meaning.
-3. NEVER repeat, summarize, or echo the User Profile, Explicit Memories, Local Document Excerpts, or internal headings (such as "### User Profile" or "### User Question") in your reply.
+3. NEVER repeat, summarize, or echo the User Profile, Current Local Time, Explicit Memories, Local Document Excerpts, or internal headings in your reply.
 4. If private context is irrelevant to a general question, ignore the private context and answer the question directly.
 5. Context may contain up to two labeled sections:
    - [PRIVATE LOCAL DATA — TRUSTED]: Your user's profile, explicit memories, tasks, and local notes.
@@ -53,27 +53,31 @@ def build_chat_messages(
     history: list[dict[str, str]] | None = None,
     persona_style: str = "calm_copilot",
     assistant_name: str = "",
+    current_time: str = "",
 ) -> list[dict[str, str]]:
     private_parts: list[str] = []
+
+    if current_time:
+        private_parts.append(f"### Current Local Time\n{current_time}")
 
     if profile_text:
         private_parts.append(f"### User Profile\n{profile_text}")
 
     if memories:
-        mem_lines = [f"- (#{m['id']} [{m['category']}]) {m['content']}" for m in memories[:10]]
+        mem_lines = [f"- (#{m['id']} [{m['category']}]) {m['content']}" for m in memories[:6]]
         private_parts.append("### Explicit Memories\n" + "\n".join(mem_lines))
 
     if tasks:
         task_lines = [
             f"- (#{t['id']} [{t['status']}] p{t['priority']}) {t['title']}"
             + (f" (due {t['due_date']})" if t.get("due_date") else "")
-            for t in tasks[:10]
+            for t in tasks[:6]
         ]
         private_parts.append("### Active Tasks\n" + "\n".join(task_lines))
 
     if local_chunks:
         chunk_blocks = [
-            f"- Source: {c['file_path']} | Section: {c.get('heading', 'Document')}\n{c['content']}"
+            f"- Source: {c['file_path']} | Section: {c.get('heading', 'Document')}\n{c['content'][:750]}"
             for c in local_chunks
         ]
         private_parts.append("### Local Document Excerpts\n" + "\n\n".join(chunk_blocks))
@@ -97,7 +101,7 @@ def build_chat_messages(
         {"role": "system", "content": build_system_prompt(persona_style, assistant_name)}
     ]
     if history:
-        messages.extend(history[-6:])
+        messages.extend(history[-4:])
 
     final_user_content = user_message
     if context_sections:

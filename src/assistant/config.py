@@ -28,8 +28,9 @@ class OllamaConfig(BaseModel):
     base_url: str = "http://127.0.0.1:11434"
     chat_model: str = "qwen2.5:3b"
     embed_model: str = "all-minilm"
-    keep_alive: str = "5m"
-    num_ctx: int = 4096
+    keep_alive: str = "15m"
+    num_ctx: int = 2048
+    num_predict: int = 220
     timeout_seconds: float = 120.0
 
 
@@ -72,6 +73,15 @@ class PersonaConfig(BaseModel):
     style: str = "calm_copilot"
 
 
+class RagConfig(BaseModel):
+    chunk_size: int = 1000
+    chunk_overlap: int = 150
+    recall_k: int = 15
+    top_k: int = 2
+    min_cosine_sim: float = 0.34
+    auto_watch: bool = True
+
+
 class AssistantConfig(BaseModel):
     base_dir: Path = Path(".")
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
@@ -79,6 +89,7 @@ class AssistantConfig(BaseModel):
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     persona: PersonaConfig = Field(default_factory=PersonaConfig)
+    rag: RagConfig = Field(default_factory=RagConfig)
 
     def resolve_path(self, rel_or_abs: str | Path) -> Path:
         p = Path(rel_or_abs)

@@ -91,8 +91,14 @@ body.is-offline .status-dot {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 68px 20px 128px;
-  gap: 20px;
+  padding: 64px 20px 118px;
+  gap: 18px;
+}
+
+body.has-answer .stage {
+  justify-content: flex-start;
+  padding-top: 62px;
+  gap: 12px;
 }
 
 /* Character Orb */
@@ -100,12 +106,9 @@ body.is-offline .status-dot {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
-  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-body.has-answer .orb-wrapper {
-  transform: scale(0.76);
+  gap: 12px;
+  flex-shrink: 0;
+  transition: all 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .orb-stage {
@@ -115,6 +118,12 @@ body.has-answer .orb-wrapper {
   display: grid;
   place-items: center;
   cursor: pointer;
+  transition: width 0.35s ease, height 0.35s ease;
+}
+
+body.has-answer .orb-stage {
+  width: 128px;
+  height: 128px;
 }
 
 .orb-aura {
@@ -144,7 +153,12 @@ body.has-answer .orb-wrapper {
   display: grid;
   place-items: center;
   overflow: hidden;
-  transition: transform 0.3s ease, box-shadow 0.3s ease, border-color 0.3s ease;
+  transition: width 0.35s ease, height 0.35s ease, box-shadow 0.3s ease, border-color 0.3s ease;
+}
+
+body.has-answer .orb-sphere {
+  width: 112px;
+  height: 112px;
 }
 
 .orb-glass-highlight {
@@ -163,6 +177,12 @@ body.has-answer .orb-wrapper {
   width: 146px;
   height: 146px;
   z-index: 2;
+  transition: width 0.35s ease, height 0.35s ease;
+}
+
+body.has-answer .orb-face {
+  width: 92px;
+  height: 92px;
 }
 
 /* Floating sparks around orb */
@@ -398,12 +418,48 @@ body[data-state="confused"] .orb-sphere {
   background: rgba(127, 107, 255, 0.16);
   border: 1px solid rgba(127, 107, 255, 0.38);
   color: #c7beff;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.source-chip.local:hover,
+.source-chip.local.active {
+  background: rgba(127, 107, 255, 0.3);
+  border-color: rgba(167, 152, 255, 0.8);
 }
 
 .source-chip.web {
   background: rgba(51, 230, 255, 0.12);
   border: 1px solid rgba(51, 230, 255, 0.35);
   color: #8eeeff;
+}
+
+.evidence-preview {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(10, 13, 22, 0.9);
+  border: 1px solid rgba(127, 107, 255, 0.38);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.evidence-preview.hidden {
+  display: none;
+}
+
+.evidence-meta {
+  font-size: 11px;
+  color: #b7acff;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.notes-toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
 /* Bottom-Center Glowing Cyan Text Bar (Image 3 structure) */

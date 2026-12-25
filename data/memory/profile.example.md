@@ -1,7 +1,7 @@
 # Personal Profile & Preferences
 
 ## Identity
-- Role: Software Developer
+- Role: AIML Engineer
 - Platform: Windows (Local-First Workspace)
 
 ## Active Goals

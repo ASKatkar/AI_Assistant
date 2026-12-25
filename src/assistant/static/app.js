@@ -14,6 +14,7 @@
   const answerBody = document.getElementById("answer-body");
   const answerPrompts = document.getElementById("answer-prompts");
   const answerSources = document.getElementById("answer-sources");
+  const evidencePreview = document.getElementById("evidence-preview");
   const clearAnswerBtn = document.getElementById("clear-answer");
 
   const offlineToggle = document.getElementById("offline-toggle");
@@ -176,6 +177,8 @@
     answerQuestion.textContent = questionText;
     answerPrompts.innerHTML = "";
     answerSources.innerHTML = "";
+    evidencePreview.innerHTML = "";
+    evidencePreview.classList.add("hidden");
   }
 
   function clearAnswerPanel() {
@@ -185,6 +188,8 @@
     answerBody.innerHTML = "";
     answerPrompts.innerHTML = "";
     answerSources.innerHTML = "";
+    evidencePreview.innerHTML = "";
+    evidencePreview.classList.add("hidden");
     setOrbState("standby");
   }
 
@@ -205,16 +210,44 @@
   function renderSources(sources, originalPrompt) {
     answerSources.innerHTML = "";
     answerPrompts.innerHTML = "";
+    evidencePreview.innerHTML = "";
+    evidencePreview.classList.add("hidden");
     if (!sources) return;
 
-    (sources.local_files || []).forEach((fp) => {
-      const chip = document.createElement("span");
-      chip.className = "source-chip local";
-      const name = fp.split(/[\\/]/).pop();
-      chip.textContent = `Local: ${name}`;
-      chip.title = fp;
-      answerSources.appendChild(chip);
-    });
+    const evidenceItems = sources.local_evidence || [];
+    if (evidenceItems.length > 0) {
+      evidenceItems.forEach((ev, idx) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "source-chip local";
+        chip.textContent = `Local: ${ev.filename} · ${ev.heading}`;
+        chip.title = `${ev.file_path} (score ${ev.score})`;
+        chip.onclick = () => {
+          const alreadyActive = chip.classList.contains("active");
+          answerSources.querySelectorAll(".source-chip.local").forEach((c) => c.classList.remove("active"));
+          if (alreadyActive) {
+            evidencePreview.classList.add("hidden");
+            evidencePreview.innerHTML = "";
+            return;
+          }
+          chip.classList.add("active");
+          evidencePreview.innerHTML =
+            `<div class="evidence-meta">${escapeHtml(ev.filename)} · ${escapeHtml(ev.heading)} (match #${idx + 1})</div>` +
+            `<div>${escapeHtml(ev.snippet)}</div>`;
+          evidencePreview.classList.remove("hidden");
+        };
+        answerSources.appendChild(chip);
+      });
+    } else {
+      (sources.local_files || []).forEach((fp) => {
+        const chip = document.createElement("span");
+        chip.className = "source-chip local";
+        const name = fp.split(/[\\/]/).pop();
+        chip.textContent = `Local: ${name}`;
+        chip.title = fp;
+        answerSources.appendChild(chip);
+      });
+    }
 
     (sources.web_urls || []).forEach((item) => {
       const link = document.createElement("a");
@@ -692,6 +725,10 @@
     } else if (tab === "notes") {
       const data = await (await fetch("/api/documents")).json();
       drawerContent.innerHTML = "";
+
+      const toolbar = document.createElement("div");
+      toolbar.className = "notes-toolbar";
+
       const reindex = document.createElement("button");
       reindex.className = "btn-sm primary";
       reindex.textContent = "Re-index Local Notes";
@@ -700,7 +737,48 @@
         await fetch("/api/documents/index", { method: "POST" });
         openDrawer("notes");
       };
-      drawerContent.appendChild(reindex);
+
+      const fileInput = document.createElement("input");
+      fileInput.type = "file";
+      fileInput.accept = ".md,.txt,.pdf,.docx,.py,.ipynb,.json,.csv";
+      fileInput.hidden = true;
+
+      const uploadBtn = document.createElement("button");
+      uploadBtn.className = "btn-sm";
+      uploadBtn.textContent = "+ Upload Doc";
+      uploadBtn.onclick = () => fileInput.click();
+
+      const statusMsg = document.createElement("span");
+      statusMsg.className = "drawer-meta";
+
+      fileInput.onchange = async () => {
+        const picked = fileInput.files?.[0];
+        if (!picked) return;
+        uploadBtn.textContent = "Uploading...";
+        uploadBtn.disabled = true;
+        const form = new FormData();
+        form.append("file", picked);
+        try {
+          const resp = await fetch("/api/documents/upload", { method: "POST", body: form });
+          const res = await resp.json();
+          if (!resp.ok) {
+            statusMsg.textContent = res.detail || "Upload failed";
+          } else {
+            openDrawer("notes");
+          }
+        } catch (err) {
+          statusMsg.textContent = `Upload error: ${err.message}`;
+        } finally {
+          uploadBtn.textContent = "+ Upload Doc";
+          uploadBtn.disabled = false;
+        }
+      };
+
+      toolbar.appendChild(reindex);
+      toolbar.appendChild(uploadBtn);
+      toolbar.appendChild(fileInput);
+      toolbar.appendChild(statusMsg);
+      drawerContent.appendChild(toolbar);
 
       (data.documents || []).forEach((d) => {
         const el = document.createElement("div");

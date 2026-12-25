@@ -5,13 +5,20 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
 from assistant.config import AssistantConfig, PathSandbox, load_config, save_config
 from assistant.db import init_db, list_audit_logs, log_audit
-from assistant.indexer import hybrid_search, index_roots, list_documents
+from assistant.indexer import (
+    SUPPORTED_EXTENSIONS,
+    hybrid_search,
+    index_roots,
+    list_documents,
+)
 from assistant.llm import OllamaClient, OllamaUnavailableError
 from assistant.memory import forget, list_memories, load_profile, remember, save_profile
 from assistant.prompts import build_chat_messages
@@ -29,6 +36,33 @@ from assistant.voice import LocalVoiceTranscriber
 from assistant.web import OfflineModeError, QueryPrivacyError, sanitize_query, search_web
 
 
+FOLLOWUP_CUES_RE = re.compile(
+    r"\b(it|its|this|that|these|those|they|them|their|above|more|else|drawbacks|advantages|disadvantages|example|examples|step\s*\d+|why|elaborate)\b",
+    re.I,
+)
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+
+
+def rewrite_search_query(prompt: str, history: list[dict[str, str]]) -> str:
+    """Expand short/anaphoric follow-ups using the previous user turn for better RAG recall."""
+    clean = prompt.strip()
+    if not clean or not history:
+        return clean
+
+    tokens = re.findall(r"[A-Za-z0-9_]+", clean)
+    if len(tokens) > 9 or not FOLLOWUP_CUES_RE.search(clean):
+        return clean
+
+    prev_users = [m["content"].strip() for m in history if m.get("role") == "user" and m.get("content", "").strip()]
+    if not prev_users:
+        return clean
+
+    prev_terms = re.findall(r"[A-Za-z0-9_]+", prev_users[-1])[:10]
+    if not prev_terms:
+        return clean
+    return f"{' '.join(prev_terms)} {clean}".strip()
+
+
 class AssistantEngine:
     def __init__(self, config_path: str | Path = "config.yaml") -> None:
         self.config_path = Path(config_path).resolve()
@@ -37,6 +71,7 @@ class AssistantEngine:
         self.sandbox = PathSandbox(self.config.resolved_allowed_roots)
         self.llm = OllamaClient(self.config.ollama)
         self.voice = LocalVoiceTranscriber(self.config.voice)
+        self._index_lock = threading.RLock()
 
     def close(self) -> None:
         self.conn.close()
@@ -105,20 +140,46 @@ class AssistantEngine:
         """Assemble local private context, decide routing, and optionally run sanitized web search."""
         cid = self.ensure_conversation(conversation_id, title=prompt[:60])
         route: RouteDecision = classify_intent(prompt, offline_mode=self.config.privacy.offline_mode)
+        history = self._get_history(cid)
+        is_greeting = bool(
+            re.match(
+                r"^(hi+|hey+|hello+|yo|sup|good\s+(morning|afternoon|evening)|how\s+are\s+you)\b[!?. ]*$",
+                prompt.strip(),
+                re.I,
+            )
+        )
+        search_query = rewrite_search_query(prompt, history)
 
-        local_chunks = hybrid_search(self.conn, prompt, llm=self.llm, top_k=5)
+        if is_greeting:
+            local_chunks = []
+        else:
+            with self._index_lock:
+                local_chunks = hybrid_search(
+                    self.conn,
+                    search_query,
+                    llm=self.llm,
+                    top_k=self.config.rag.top_k,
+                    recall_k=self.config.rag.recall_k,
+                    min_cosine_sim=self.config.rag.min_cosine_sim,
+                )
+
         is_personal_query = bool(
             local_chunks
+            or is_greeting
             or re.search(
                 r"\b(my|me|i|mine|our|goal|goals|task|tasks|habit|habits|note|notes|file|files|project|projects|roadmap|memory|memories|remember|profile|schedule|deadline)\b",
                 prompt,
                 re.I,
             )
         )
-        profile_text = load_profile(self.config.resolved_profile_path) if is_personal_query else ""
+        profile_text = load_profile(self.config.resolved_profile_path)
         memories = list_memories(self.conn, limit=12) if is_personal_query else []
-        tasks = list_tasks(self.conn) if is_personal_query else []
-        history = self._get_history(cid)
+        if is_personal_query:
+            all_tasks = list_tasks(self.conn)
+            tasks = [t for t in all_tasks if t["status"] != "done"][:5] if is_greeting else all_tasks
+        else:
+            tasks = []
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
 
         web_results: list[dict] = []
         web_notice: str | None = None
@@ -156,14 +217,28 @@ class AssistantEngine:
             history=history,
             persona_style=self.config.persona.style,
             assistant_name=self.config.persona.name,
+            current_time=now_str,
         )
+
+        local_evidence = [
+            {
+                "file_path": c["file_path"],
+                "filename": Path(c["file_path"]).name,
+                "heading": c.get("heading", "Document"),
+                "score": c.get("score", 0.0),
+                "snippet": c.get("snippet") or c["content"][:240],
+            }
+            for c in local_chunks
+        ]
 
         sources = {
             "route": route.mode.value,
             "route_reason": route.reason,
+            "search_query": search_query,
             "sanitized_query": sanitized_query,
             "web_notice": web_notice,
             "local_files": list({c["file_path"] for c in local_chunks}),
+            "local_evidence": local_evidence,
             "web_urls": [{"title": w["title"], "url": w["url"]} for w in web_results],
         }
         return {"conversation_id": cid, "messages": messages, "sources": sources}
@@ -219,7 +294,40 @@ class AssistantEngine:
 
     # --- Convenience wrappers exposed cleanly to CLI and FastAPI ---
     def index_documents(self, use_embeddings: bool = True) -> dict:
-        return index_roots(self.conn, self.config, llm=self.llm, use_embeddings=use_embeddings)
+        with self._index_lock:
+            return index_roots(self.conn, self.config, llm=self.llm, use_embeddings=use_embeddings)
+
+    def save_uploaded_document(self, filename: str, raw_bytes: bytes, use_embeddings: bool = True) -> dict:
+        clean_name = Path(filename or "").name.strip()
+        if not clean_name or clean_name in {".", ".."}:
+            raise ValueError("Invalid filename.")
+        if Path(clean_name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise ValueError(
+                f"Unsupported file type '{Path(clean_name).suffix}'. Supported: {sorted(SUPPORTED_EXTENSIONS)}"
+            )
+        if not raw_bytes:
+            raise ValueError("Uploaded file is empty.")
+        if len(raw_bytes) > MAX_UPLOAD_BYTES:
+            raise ValueError(f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+
+        notes_dir = self.config.resolved_notes_dir
+        notes_dir.mkdir(parents=True, exist_ok=True)
+        safe_target = self.sandbox.validate(notes_dir / clean_name)
+        safe_target.write_bytes(raw_bytes)
+
+        with self._index_lock:
+            idx_res = index_roots(
+                self.conn,
+                self.config,
+                llm=self.llm,
+                use_embeddings=use_embeddings,
+            )
+        log_audit(self.conn, "document_upload", f"file={clean_name} bytes={len(raw_bytes)}", approved=True)
+        return {
+            "filename": clean_name,
+            "file_path": str(safe_target),
+            "index_result": idx_res,
+        }
 
     def get_documents(self) -> list[dict]:
         return list_documents(self.conn)

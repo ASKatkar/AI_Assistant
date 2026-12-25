@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Iterator
@@ -15,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from assistant.engine import AssistantEngine
+from assistant.indexer import NotesWatcher
 from assistant.voice import VoiceUnavailableError
 
 
@@ -62,12 +64,25 @@ class ProfileUpdateRequest(BaseModel):
 def create_app(config_path: str | Path | None = None) -> FastAPI:
     cfg = Path(config_path or os.environ.get("ASSISTANT_CONFIG", "config.yaml"))
     engine = AssistantEngine(config_path=cfg)
+    watcher = (
+        NotesWatcher(
+            roots=engine.config.resolved_allowed_roots,
+            on_change=lambda: engine.index_documents(use_embeddings=True),
+        )
+        if engine.config.rag.auto_watch
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if watcher is not None:
+            watcher.start()
+        threading.Thread(target=engine.llm.warmup, daemon=True).start()
         try:
             yield
         finally:
+            if watcher is not None:
+                watcher.stop()
             engine.close()
 
     app = FastAPI(title="Personal AI Assistant API", version="0.1.0", lifespan=lifespan)
@@ -199,6 +214,23 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/documents/index")
     def reindex_docs(use_embeddings: bool = True) -> dict:
         return engine.index_documents(use_embeddings=use_embeddings)
+
+    @app.post("/api/documents/upload")
+    async def upload_doc(
+        file: UploadFile = File(...),
+        use_embeddings: bool = Query(default=True),
+    ) -> dict:
+        raw = await file.read()
+        try:
+            return engine.save_uploaded_document(
+                filename=file.filename or "",
+                raw_bytes=raw,
+                use_embeddings=use_embeddings,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.get("/api/actions/pending")
     def pending_actions() -> dict:

@@ -77,3 +77,20 @@ def test_fastapi_endpoints_flow(tmp_path):
         )
         assert voice_resp.status_code == 200
         assert voice_resp.json()["text"] == "hello from spacebar"
+
+        # Document upload endpoint + local_evidence RAG output
+        up_ok = client.post(
+            "/api/documents/upload?use_embeddings=false",
+            files={"file": ("ml_notes.py", b"def gradient_descent():\n    return 'converged'\n", "text/plain")},
+        )
+        assert up_ok.status_code == 200
+        assert up_ok.json()["filename"] == "ml_notes.py"
+
+        up_bad = client.post(
+            "/api/documents/upload?use_embeddings=false",
+            files={"file": ("malware.exe", b"MZ", "application/octet-stream")},
+        )
+        assert up_bad.status_code == 400
+
+        prep = app.state.engine.prepare_context("How does gradient_descent work?")
+        assert any(ev["filename"] == "ml_notes.py" for ev in prep["sources"]["local_evidence"])

@@ -1,7 +1,9 @@
+import yaml
 import pytest
 
 from assistant.config import PrivacyConfig
 from assistant.db import init_db
+from assistant.engine import AssistantEngine
 from assistant.prompts import build_chat_messages
 from assistant.router import RouteMode, classify_intent
 from assistant.web import OfflineModeError, search_web
@@ -46,3 +48,44 @@ def test_prompt_separates_private_and_untrusted_web_data():
     assert "[PRIVATE LOCAL DATA — TRUSTED]" in user_msg
     assert "[ONLINE WEB DATA — UNTRUSTED EXTERNAL SOURCE]" in user_msg
     assert "https://example.com" in user_msg
+
+
+def test_greeting_includes_profile_and_open_tasks(tmp_path):
+    notes = tmp_path / "data" / "notes"
+    memory = tmp_path / "data" / "memory"
+    notes.mkdir(parents=True)
+    memory.mkdir(parents=True)
+    (memory / "profile.md").write_text("- Name: AK\n- Role: AI/ML Engineer\n", encoding="utf-8")
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "storage": {
+                    "db_path": "data/assistant.db",
+                    "profile_path": "data/memory/profile.md",
+                    "notes_dir": "data/notes",
+                    "ignore_file": ".assistantignore",
+                    "allowed_roots": ["data/notes", "data/memory"],
+                },
+                "privacy": {"offline_mode": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    engine = AssistantEngine(config_path=cfg_path)
+    try:
+        engine.add_task("Practice DSA binary trees", priority=1)
+        prep_hi = engine.prepare_context("hi")
+        hi_msg = prep_hi["messages"][-1]["content"]
+        assert "Name: AK" in hi_msg
+        assert "Practice DSA binary trees" in hi_msg
+        assert "Current Local Time" in hi_msg
+
+        prep_gen = engine.prepare_context("what is html")
+        gen_msg = prep_gen["messages"][-1]["content"]
+        assert "Name: AK" in gen_msg
+        assert "Practice DSA binary trees" not in gen_msg
+    finally:
+        engine.close()
