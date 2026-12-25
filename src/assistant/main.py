@@ -159,6 +159,8 @@ def cli_entry(argv: list[str] | None = None) -> int:
     p_audit = sub.add_parser("audit", help="Show recent audit log events")
     p_audit.add_argument("--last", type=int, default=20)
 
+    sub.add_parser("doctor", help="Check SQLite integrity, allowed roots, and Ollama models")
+
     args = parser.parse_args(argv)
 
     if args.command == "serve":
@@ -198,6 +200,20 @@ def cli_entry(argv: list[str] | None = None) -> int:
         elif args.command == "audit":
             for ev in engine.get_audit_logs(limit=args.last):
                 console.print(f"[{ev['created_at']}] {ev['event_type']}: {ev['detail']} (approved={ev['approved']})")
+        elif args.command == "doctor":
+            diag = engine.doctor()
+            db_info = diag["db"]
+            oll = diag["ollama"]
+            console.print(
+                Panel.fit(
+                    f"[bold cyan]DB Integrity:[/bold cyan] {db_info['integrity']} (context_version={db_info['context_version']})\n"
+                    f"[bold cyan]Counts:[/bold cyan] {db_info['counts']}\n"
+                    f"[bold cyan]Ollama Running:[/bold cyan] {oll['running']} | chat={oll['chat_model_ready']} | embed={oll['embed_model_ready']}\n"
+                    f"[bold cyan]Loaded Models:[/bold cyan] {oll['loaded_models']}\n"
+                    f"[bold cyan]Offline Mode:[/bold cyan] {diag['privacy']['offline_mode']} | Voice: {diag['voice']['enabled']} ({diag['voice']['model']})",
+                    title="Assistant Doctor",
+                )
+            )
     finally:
         engine.close()
 

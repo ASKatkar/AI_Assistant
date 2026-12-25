@@ -1,8 +1,10 @@
-"""SQLite database initialization, schema, and audit logging."""
+"""SQLite database initialization, schema, response caching, and audit logging."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -107,6 +109,29 @@ CREATE TABLE IF NOT EXISTS audit_log (
     approved INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS response_cache (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cache_key TEXT UNIQUE NOT NULL,
+    prompt TEXT NOT NULL,
+    reply TEXT NOT NULL,
+    sources_json TEXT NOT NULL,
+    context_version INTEGER NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Performance indexes
+CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON chunks(document_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_status_prio ON tasks(status, priority);
+CREATE INDEX IF NOT EXISTS idx_memories_category ON memories(category);
+CREATE INDEX IF NOT EXISTS idx_web_cache_query_fetched ON web_cache(query, fetched_at);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id);
+CREATE INDEX IF NOT EXISTS idx_response_cache_key ON response_cache(cache_key);
 """
 
 
@@ -123,8 +148,97 @@ def get_connection(db_path: str | Path) -> sqlite3.Connection:
 def init_db(db_path: str | Path) -> sqlite3.Connection:
     conn = get_connection(db_path)
     conn.executescript(SCHEMA_SQL)
+    conn.execute("INSERT OR IGNORE INTO app_meta (key, value) VALUES ('context_version', '1')")
     conn.commit()
     return conn
+
+
+def get_context_version(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT value FROM app_meta WHERE key = 'context_version'").fetchone()
+    return int(row["value"]) if row else 1
+
+
+def bump_context_version(conn: sqlite3.Connection) -> int:
+    next_ver = get_context_version(conn) + 1
+    conn.execute(
+        "INSERT INTO app_meta (key, value) VALUES ('context_version', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (str(next_ver),),
+    )
+    conn.execute("DELETE FROM response_cache")
+    conn.commit()
+    return next_ver
+
+
+def get_cached_response(
+    conn: sqlite3.Connection,
+    cache_key: str,
+    context_version: int,
+) -> dict | None:
+    row = conn.execute(
+        "SELECT reply, sources_json FROM response_cache WHERE cache_key = ? AND context_version = ?",
+        (cache_key, context_version),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "reply": row["reply"],
+        "sources": json.loads(row["sources_json"]),
+    }
+
+
+def set_cached_response(
+    conn: sqlite3.Connection,
+    cache_key: str,
+    prompt: str,
+    reply: str,
+    sources: dict,
+    context_version: int,
+    max_entries: int = 200,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO response_cache (cache_key, prompt, reply, sources_json, context_version)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            reply = excluded.reply,
+            sources_json = excluded.sources_json,
+            context_version = excluded.context_version,
+            created_at = CURRENT_TIMESTAMP
+        """,
+        (cache_key, prompt, reply, json.dumps(sources), context_version),
+    )
+    # Keep cache bounded so SQLite stays tiny
+    conn.execute(
+        """
+        DELETE FROM response_cache
+        WHERE id NOT IN (SELECT id FROM response_cache ORDER BY id DESC LIMIT ?)
+        """,
+        (max_entries,),
+    )
+    conn.commit()
+
+
+def cleanup_expired_web_cache(conn: sqlite3.Connection, ttl_hours: int = 24) -> int:
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=ttl_hours)).strftime("%Y-%m-%d %H:%M:%S")
+    cur = conn.execute("DELETE FROM web_cache WHERE fetched_at < ?", (cutoff,))
+    conn.commit()
+    return cur.rowcount
+
+
+def check_db_health(conn: sqlite3.Connection) -> dict:
+    integrity_row = conn.execute("PRAGMA integrity_check").fetchone()
+    integrity = integrity_row[0] if integrity_row else "unknown"
+    tables = ("documents", "chunks", "memories", "tasks", "web_cache", "response_cache", "audit_log")
+    counts = {
+        tbl: int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+        for tbl in tables
+    }
+    return {
+        "integrity": integrity,
+        "context_version": get_context_version(conn),
+        "counts": counts,
+    }
 
 
 def log_audit(

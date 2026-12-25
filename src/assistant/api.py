@@ -120,6 +120,10 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
     def health() -> dict:
         return engine.status()
 
+    @app.get("/api/doctor")
+    def doctor() -> dict:
+        return engine.doctor()
+
     @app.post("/api/chat")
     def chat(req: ChatRequest) -> dict:
         return engine.chat(

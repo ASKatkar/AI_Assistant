@@ -16,7 +16,7 @@ from typing import Callable, Iterable
 import numpy as np
 
 from assistant.config import AssistantConfig, PathSandbox
-from assistant.db import log_audit
+from assistant.db import bump_context_version, log_audit
 from assistant.llm import OllamaClient, OllamaUnavailableError
 
 
@@ -380,6 +380,8 @@ def index_roots(
             removed += 1
 
     conn.commit()
+    if indexed > 0 or removed > 0:
+        bump_context_version(conn)
     log_audit(
         conn,
         "documents_index",
@@ -401,6 +403,31 @@ def _fts_query_string(query: str) -> str:
     if not tokens:
         return ""
     return " OR ".join(f'"{tok}"' for tok in tokens[:12])
+
+
+def has_lexical_or_title_match(conn: sqlite3.Connection, query: str) -> bool:
+    """Fast (<1ms) SQLite check to see if indexed docs share any query terms or title words."""
+    terms = [t.lower() for t in _query_terms(query)]
+    if not terms:
+        return False
+
+    titles = conn.execute("SELECT LOWER(COALESCE(title, '')) AS title FROM documents").fetchall()
+    for row in titles:
+        title = row["title"]
+        if any(t in title for t in terms):
+            return True
+
+    fts_expr = _fts_query_string(query)
+    if not fts_expr:
+        return False
+    try:
+        hit = conn.execute(
+            "SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ? LIMIT 1",
+            (fts_expr,),
+        ).fetchone()
+        return hit is not None
+    except sqlite3.OperationalError:
+        return False
 
 
 def _make_snippet(content: str, max_chars: int = 240) -> str:

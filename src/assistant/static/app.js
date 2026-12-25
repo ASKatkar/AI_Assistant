@@ -259,6 +259,13 @@
       answerSources.appendChild(link);
     });
 
+    if (sources.cached) {
+      const chip = document.createElement("span");
+      chip.className = "source-chip web";
+      chip.textContent = "Instant Cache";
+      answerSources.appendChild(chip);
+    }
+
     if (sources.web_notice && !offlineMode) {
       const banner = document.createElement("div");
       banner.className = "action-banner";
@@ -284,6 +291,43 @@
       banner.appendChild(btns);
       answerPrompts.appendChild(banner);
     }
+  }
+
+  function renderPendingActionBanner(pendingAction) {
+    setOrbState("confused");
+    const banner = document.createElement("div");
+    banner.className = "action-banner";
+    const span = document.createElement("span");
+    span.textContent = pendingAction.summary;
+    const btns = document.createElement("div");
+    btns.className = "action-btns";
+
+    const yesBtn = document.createElement("button");
+    yesBtn.className = "btn-sm danger";
+    yesBtn.textContent = "Confirm";
+    yesBtn.onclick = async () => {
+      const c = await fetch(`/api/actions/${pendingAction.id}/confirm`, { method: "POST" });
+      const res = await c.json();
+      answerPrompts.innerHTML = "";
+      answerBody.innerHTML = renderMarkdown(`Deleted: \`${JSON.stringify(res.result)}\``);
+      setOrbState("helpful", 3500);
+    };
+
+    const noBtn = document.createElement("button");
+    noBtn.className = "btn-sm";
+    noBtn.textContent = "Cancel";
+    noBtn.onclick = async () => {
+      await fetch(`/api/actions/${pendingAction.id}/reject`, { method: "POST" });
+      answerPrompts.innerHTML = "";
+      answerBody.innerHTML = renderMarkdown("Cancelled. Nothing was deleted.");
+      setOrbState("standby");
+    };
+
+    btns.appendChild(yesBtn);
+    btns.appendChild(noBtn);
+    banner.appendChild(span);
+    banner.appendChild(btns);
+    answerPrompts.appendChild(banner);
   }
 
   async function handleSlashCommands(text) {
@@ -313,41 +357,8 @@
       const data = await resp.json();
       showAnswerPanel(text);
       if (data.status === "confirmation_required") {
-        setOrbState("confused");
         answerBody.innerHTML = renderMarkdown("Confirmation required before deleting memory or indexed files.");
-        const banner = document.createElement("div");
-        banner.className = "action-banner";
-        const span = document.createElement("span");
-        span.textContent = data.pending_action.summary;
-        const btns = document.createElement("div");
-        btns.className = "action-btns";
-
-        const yesBtn = document.createElement("button");
-        yesBtn.className = "btn-sm danger";
-        yesBtn.textContent = "Confirm Forget";
-        yesBtn.onclick = async () => {
-          const c = await fetch(`/api/actions/${data.pending_action.id}/confirm`, { method: "POST" });
-          const res = await c.json();
-          answerPrompts.innerHTML = "";
-          answerBody.innerHTML = renderMarkdown(`Deleted: \`${JSON.stringify(res.result)}\``);
-          setOrbState("helpful", 3500);
-        };
-
-        const noBtn = document.createElement("button");
-        noBtn.className = "btn-sm";
-        noBtn.textContent = "Cancel";
-        noBtn.onclick = async () => {
-          await fetch(`/api/actions/${data.pending_action.id}/reject`, { method: "POST" });
-          answerPrompts.innerHTML = "";
-          answerBody.innerHTML = renderMarkdown("Cancelled. Nothing was deleted.");
-          setOrbState("standby");
-        };
-
-        btns.appendChild(yesBtn);
-        btns.appendChild(noBtn);
-        banner.appendChild(span);
-        banner.appendChild(btns);
-        answerPrompts.appendChild(banner);
+        renderPendingActionBanner(data.pending_action);
       }
       return true;
     }
@@ -442,6 +453,8 @@
             conversationId = payload.conversation_id;
             latestSources = payload.sources;
             renderSources(latestSources, text);
+          } else if (payload.type === "pending_action") {
+            renderPendingActionBanner(payload.pending_action);
           } else if (payload.type === "token") {
             if (!accumulated) setOrbState("speaking");
             accumulated += payload.token;
@@ -450,7 +463,7 @@
           } else if (payload.type === "done") {
             if (accumulated.startsWith("[Offline/LLM Notice]")) {
               setOrbState("confused", 5000);
-            } else {
+            } else if (body.getAttribute("data-state") !== "confused") {
               setOrbState("helpful", 3500);
               speakText(accumulated);
             }

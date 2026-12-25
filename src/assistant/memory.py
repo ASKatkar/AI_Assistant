@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from assistant.db import log_audit
+from assistant.db import bump_context_version, log_audit
 
 
 VALID_CATEGORIES = frozenset({"goal", "preference", "project", "routine", "fact"})
@@ -48,6 +48,7 @@ def remember(
     )
     mem_id = int(cur.lastrowid)
     conn.commit()
+    bump_context_version(conn)
     log_audit(conn, "memory_remember", f"id={mem_id} category={cat} source={source_ref}")
     return mem_id
 
@@ -138,6 +139,8 @@ def forget(
             ignored_paths.append(row["file_path"])
 
     conn.commit()
+    if deleted_memories > 0 or deleted_documents > 0:
+        bump_context_version(conn)
 
     if ignore_file and ignored_paths:
         ignore_path = Path(ignore_file)

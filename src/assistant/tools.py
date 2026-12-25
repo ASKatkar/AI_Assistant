@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from assistant.config import PathSandbox
-from assistant.db import log_audit
+from assistant.db import bump_context_version, log_audit
 from assistant.memory import forget
 
 
@@ -40,6 +40,7 @@ def add_task(
     )
     task_id = int(cur.lastrowid)
     conn.commit()
+    bump_context_version(conn)
     log_audit(conn, "task_add", f"id={task_id} title={clean_title!r}")
     return task_id
 
@@ -67,6 +68,8 @@ def update_task_status(conn: sqlite3.Connection, task_id: int, status: str) -> b
         raise ValueError(f"Invalid status '{status}'. Must be one of {sorted(VALID_TASK_STATUSES)}.")
     cur = conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (clean, task_id))
     conn.commit()
+    if cur.rowcount > 0:
+        bump_context_version(conn)
     log_audit(conn, "task_update", f"id={task_id} status={clean}")
     return cur.rowcount > 0
 
@@ -159,10 +162,13 @@ def execute_tier3_action(
         safe_path = sandbox.validate(payload["path"])
         if safe_path.exists():
             safe_path.unlink()
+        bump_context_version(conn)
         result = {"deleted_file": str(safe_path)}
     elif action_type == "delete_task":
         cur = conn.execute("DELETE FROM tasks WHERE id = ?", (int(payload["task_id"]),))
         conn.commit()
+        if cur.rowcount > 0:
+            bump_context_version(conn)
         result = {"deleted_tasks": cur.rowcount}
     elif action_type == "forget_memory":
         result = forget(

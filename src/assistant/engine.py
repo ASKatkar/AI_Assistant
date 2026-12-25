@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -11,10 +12,22 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
+from assistant.actions import ParsedAction, parse_natural_action
 from assistant.config import AssistantConfig, PathSandbox, load_config, save_config
-from assistant.db import init_db, list_audit_logs, log_audit
+from assistant.db import (
+    bump_context_version,
+    check_db_health,
+    cleanup_expired_web_cache,
+    get_cached_response,
+    get_context_version,
+    init_db,
+    list_audit_logs,
+    log_audit,
+    set_cached_response,
+)
 from assistant.indexer import (
     SUPPORTED_EXTENSIONS,
+    has_lexical_or_title_match,
     hybrid_search,
     index_roots,
     list_documents,
@@ -72,6 +85,7 @@ class AssistantEngine:
         self.llm = OllamaClient(self.config.ollama)
         self.voice = LocalVoiceTranscriber(self.config.voice)
         self._index_lock = threading.RLock()
+        cleanup_expired_web_cache(self.conn, self.config.privacy.web_cache_ttl_hours)
 
     def close(self) -> None:
         self.conn.close()
@@ -141,18 +155,16 @@ class AssistantEngine:
         cid = self.ensure_conversation(conversation_id, title=prompt[:60])
         route: RouteDecision = classify_intent(prompt, offline_mode=self.config.privacy.offline_mode)
         history = self._get_history(cid)
-        is_greeting = bool(
-            re.match(
-                r"^(hi+|hey+|hello+|yo|sup|good\s+(morning|afternoon|evening)|how\s+are\s+you)\b[!?. ]*$",
-                prompt.strip(),
-                re.I,
-            )
-        )
         search_query = rewrite_search_query(prompt, history)
 
-        if is_greeting:
-            local_chunks = []
-        else:
+        skip_rag = route.is_greeting or route.is_smalltalk
+        should_run_rag = False
+        if not skip_rag:
+            should_run_rag = route.explicit_local_docs or has_lexical_or_title_match(
+                self.conn, search_query
+            )
+
+        if should_run_rag:
             with self._index_lock:
                 local_chunks = hybrid_search(
                     self.conn,
@@ -162,10 +174,12 @@ class AssistantEngine:
                     recall_k=self.config.rag.recall_k,
                     min_cosine_sim=self.config.rag.min_cosine_sim,
                 )
+        else:
+            local_chunks = []
 
         is_personal_query = bool(
             local_chunks
-            or is_greeting
+            or route.is_greeting
             or re.search(
                 r"\b(my|me|i|mine|our|goal|goals|task|tasks|habit|habits|note|notes|file|files|project|projects|roadmap|memory|memories|remember|profile|schedule|deadline)\b",
                 prompt,
@@ -176,7 +190,7 @@ class AssistantEngine:
         memories = list_memories(self.conn, limit=12) if is_personal_query else []
         if is_personal_query:
             all_tasks = list_tasks(self.conn)
-            tasks = [t for t in all_tasks if t["status"] != "done"][:5] if is_greeting else all_tasks
+            tasks = [t for t in all_tasks if t["status"] != "done"][:5] if route.is_greeting else all_tasks
         else:
             tasks = []
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
@@ -234,6 +248,8 @@ class AssistantEngine:
         sources = {
             "route": route.mode.value,
             "route_reason": route.reason,
+            "rag_used": bool(should_run_rag),
+            "cached": False,
             "search_query": search_query,
             "sanitized_query": sanitized_query,
             "web_notice": web_notice,
@@ -241,7 +257,101 @@ class AssistantEngine:
             "local_evidence": local_evidence,
             "web_urls": [{"title": w["title"], "url": w["url"]} for w in web_results],
         }
-        return {"conversation_id": cid, "messages": messages, "sources": sources}
+        cacheable = (
+            not route.is_greeting
+            and not route.is_smalltalk
+            and allow_web is not True
+            and not web_results
+            and not web_notice
+        )
+        cache_key = (
+            self._build_cache_key(prompt, history)
+            if cacheable
+            else None
+        )
+        return {
+            "conversation_id": cid,
+            "messages": messages,
+            "sources": sources,
+            "cache_key": cache_key,
+        }
+
+    def _build_cache_key(self, prompt: str, history: list[dict[str, str]]) -> str:
+        norm_prompt = " ".join(prompt.strip().lower().split())
+        hist_tail = json.dumps(history[-2:], sort_keys=True) if history else ""
+        ctx_ver = get_context_version(self.conn)
+        raw = "|".join([
+            norm_prompt,
+            hist_tail,
+            str(ctx_ver),
+            str(self.config.privacy.offline_mode),
+            self.config.ollama.chat_model,
+            self.config.persona.style,
+            self.config.persona.name,
+        ])
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _try_natural_action(self, prompt: str, conversation_id: str | None) -> dict | None:
+        parsed: ParsedAction | None = parse_natural_action(prompt)
+        if parsed is None:
+            return None
+
+        cid = self.ensure_conversation(conversation_id, title=prompt[:60])
+        self._save_message(cid, "user", prompt)
+        sources: dict = {
+            "route": "local_only",
+            "route_reason": f"Direct natural action: {parsed.kind}",
+            "rag_used": False,
+            "cached": False,
+            "local_files": [],
+            "local_evidence": [],
+            "web_urls": [],
+        }
+        pending_action: dict | None = None
+
+        if parsed.kind == "add_task":
+            tid = self.add_task(
+                title=parsed.title,
+                priority=parsed.priority,
+                due_date=parsed.due_date,
+            )
+            due_part = f" (due {parsed.due_date})" if parsed.due_date else ""
+            reply = f"Added task **#{tid}**: {parsed.title}{due_part}."
+        elif parsed.kind == "complete_task":
+            ok = self.set_task_status(parsed.task_id or 0, "done")
+            reply = (
+                f"Marked task **#{parsed.task_id}** as done."
+                if ok
+                else f"Task **#{parsed.task_id}** was not found."
+            )
+        elif parsed.kind == "list_tasks":
+            open_tasks = [t for t in self.get_tasks() if t["status"] != "done"]
+            if not open_tasks:
+                reply = "You have no open tasks right now."
+            else:
+                lines = [
+                    f"- **#{t['id']}** [{t['status']}] {t['title']}"
+                    + (f" *(due {t['due_date']})*" if t.get("due_date") else "")
+                    for t in open_tasks[:10]
+                ]
+                reply = "### Open Tasks\n" + "\n".join(lines)
+        elif parsed.kind == "remember":
+            mid = self.add_memory(content=parsed.title, category=parsed.category)
+            reply = f"Saved to memory **#{mid}** [{parsed.category}]: {parsed.title}"
+        elif parsed.kind == "forget":
+            pending_action = self.request_forget(query=parsed.query)
+            sources["pending_action"] = pending_action
+            reply = f"Confirmation required before deleting items matching `{parsed.query}`."
+        else:
+            return None
+
+        self._save_message(cid, "assistant", reply, sources=sources)
+        return {
+            "conversation_id": cid,
+            "reply": reply,
+            "sources": sources,
+            "pending_action": pending_action,
+        }
 
     def chat(
         self,
@@ -249,12 +359,32 @@ class AssistantEngine:
         conversation_id: str | None = None,
         allow_web: bool | None = None,
     ) -> dict:
+        if allow_web is not True:
+            action_res = self._try_natural_action(prompt, conversation_id)
+            if action_res is not None:
+                return action_res
+
         prepared = self.prepare_context(prompt, conversation_id=conversation_id, allow_web=allow_web)
         cid = prepared["conversation_id"]
         self._save_message(cid, "user", prompt)
 
+        cache_key = prepared.get("cache_key")
+        ctx_ver = get_context_version(self.conn)
+        if cache_key:
+            hit = get_cached_response(self.conn, cache_key, ctx_ver)
+            if hit is not None:
+                hit_sources = {**hit["sources"], "cached": True}
+                self._save_message(cid, "assistant", hit["reply"], sources=hit_sources)
+                return {
+                    "conversation_id": cid,
+                    "reply": hit["reply"],
+                    "sources": hit_sources,
+                }
+
         try:
             reply = self.llm.chat(prepared["messages"])
+            if cache_key and reply and not reply.startswith("[Offline/LLM Notice]"):
+                set_cached_response(self.conn, cache_key, prompt, reply, prepared["sources"], ctx_ver)
         except OllamaUnavailableError as exc:
             reply = (
                 f"[Offline/LLM Notice] {exc}\n\n"
@@ -274,20 +404,49 @@ class AssistantEngine:
         conversation_id: str | None = None,
         allow_web: bool | None = None,
     ) -> Iterator[dict]:
+        if allow_web is not True:
+            action_res = self._try_natural_action(prompt, conversation_id)
+            if action_res is not None:
+                cid = action_res["conversation_id"]
+                yield {"type": "meta", "conversation_id": cid, "sources": action_res["sources"]}
+                if action_res.get("pending_action"):
+                    yield {"type": "pending_action", "pending_action": action_res["pending_action"]}
+                yield {"type": "token", "token": action_res["reply"]}
+                yield {"type": "done", "conversation_id": cid}
+                return
+
         prepared = self.prepare_context(prompt, conversation_id=conversation_id, allow_web=allow_web)
         cid = prepared["conversation_id"]
         self._save_message(cid, "user", prompt)
+
+        cache_key = prepared.get("cache_key")
+        ctx_ver = get_context_version(self.conn)
+        if cache_key:
+            hit = get_cached_response(self.conn, cache_key, ctx_ver)
+            if hit is not None:
+                hit_sources = {**hit["sources"], "cached": True}
+                yield {"type": "meta", "conversation_id": cid, "sources": hit_sources}
+                yield {"type": "token", "token": hit["reply"]}
+                self._save_message(cid, "assistant", hit["reply"], sources=hit_sources)
+                yield {"type": "done", "conversation_id": cid}
+                return
+
         yield {"type": "meta", "conversation_id": cid, "sources": prepared["sources"]}
 
         chunks: list[str] = []
+        failed = False
         try:
             for token in self.llm.chat_stream(prepared["messages"]):
                 chunks.append(token)
                 yield {"type": "token", "token": token}
             full_reply = "".join(chunks).strip()
         except OllamaUnavailableError as exc:
+            failed = True
             full_reply = f"[Offline/LLM Notice] {exc}"
             yield {"type": "token", "token": full_reply}
+
+        if cache_key and not failed and full_reply and not full_reply.startswith("[Offline/LLM Notice]"):
+            set_cached_response(self.conn, cache_key, prompt, full_reply, prepared["sources"], ctx_ver)
 
         self._save_message(cid, "assistant", full_reply, sources=prepared["sources"])
         yield {"type": "done", "conversation_id": cid}
@@ -420,7 +579,44 @@ class AssistantEngine:
 
     def update_profile(self, content: str) -> None:
         save_profile(self.config.resolved_profile_path, content)
+        bump_context_version(self.conn)
         log_audit(self.conn, "profile_update", "Updated profile.md", approved=True)
+
+    def doctor(self) -> dict:
+        db_info = check_db_health(self.conn)
+        ollama_health = self.llm.health()
+        loaded = self.llm.running_models() if ollama_health.get("running") else []
+        roots_status = [
+            {"path": str(r), "exists": r.exists(), "is_dir": r.is_dir()}
+            for r in self.config.resolved_allowed_roots
+        ]
+        models_available = set(ollama_health.get("models", []))
+        chat_present = any(
+            m == self.config.ollama.chat_model or m.startswith(f"{self.config.ollama.chat_model}:")
+            for m in models_available
+        )
+        embed_present = any(
+            m == self.config.ollama.embed_model or m.startswith(f"{self.config.ollama.embed_model}:")
+            for m in models_available
+        )
+        return {
+            "db": db_info,
+            "allowed_roots": roots_status,
+            "ollama": {
+                **ollama_health,
+                "chat_model_ready": chat_present,
+                "embed_model_ready": embed_present,
+                "loaded_models": loaded,
+            },
+            "privacy": {
+                "offline_mode": self.config.privacy.offline_mode,
+                "confirm_web_queries": self.config.privacy.confirm_web_queries,
+            },
+            "voice": {
+                "enabled": self.config.voice.enabled,
+                "model": self.config.voice.model,
+            },
+        }
 
     def transcribe_audio(self, audio_bytes: bytes, suffix: str = ".webm") -> str:
         text = self.voice.transcribe_bytes(audio_bytes, suffix=suffix)

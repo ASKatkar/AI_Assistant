@@ -30,6 +30,23 @@ class OllamaClient:
         except Exception as exc:
             return {"running": False, "models": [], "error": str(exc)}
 
+    def running_models(self) -> list[dict]:
+        """Return currently loaded Ollama models and processor allocation (/api/ps)."""
+        try:
+            with httpx.Client(timeout=3.0, trust_env=False) as client:
+                resp = client.get(f"{self.base_url}/api/ps")
+                resp.raise_for_status()
+                return [
+                    {
+                        "name": m.get("name"),
+                        "size_vram": m.get("size_vram", 0),
+                        "size": m.get("size", 0),
+                    }
+                    for m in resp.json().get("models", [])
+                ]
+        except Exception:
+            return []
+
     def warmup(self) -> None:
         """Best-effort preload of the local chat model into RAM/VRAM at configured num_ctx."""
         try:
