@@ -34,6 +34,13 @@ from assistant.indexer import (
 )
 from assistant.llm import OllamaClient, OllamaUnavailableError
 from assistant.memory import forget, list_memories, load_profile, remember, save_profile
+from assistant.planner import (
+    add_habit,
+    checkin_habit,
+    daily_briefing,
+    export_calendar_ics,
+    list_habits,
+)
 from assistant.prompts import build_chat_messages
 from assistant.router import RouteDecision, RouteMode, classify_intent
 from assistant.tools import (
@@ -45,7 +52,7 @@ from assistant.tools import (
     request_confirmation,
     update_task_status,
 )
-from assistant.voice import LocalVoiceTranscriber
+from assistant.voice import LocalVoiceSynthesizer, LocalVoiceTranscriber
 from assistant.web import OfflineModeError, QueryPrivacyError, sanitize_query, search_web
 
 
@@ -84,6 +91,7 @@ class AssistantEngine:
         self.sandbox = PathSandbox(self.config.resolved_allowed_roots)
         self.llm = OllamaClient(self.config.ollama)
         self.voice = LocalVoiceTranscriber(self.config.voice)
+        self.tts = LocalVoiceSynthesizer(self.config.voice, self.config.resolved_voices_dir)
         self._index_lock = threading.RLock()
         cleanup_expired_web_cache(self.conn, self.config.privacy.web_cache_ttl_hours)
 
@@ -95,16 +103,24 @@ class AssistantEngine:
         doc_count = self.conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
         mem_count = self.conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
         task_count = self.conn.execute("SELECT COUNT(*) FROM tasks WHERE status != 'done'").fetchone()[0]
+        habit_count = self.conn.execute("SELECT COUNT(*) FROM habits WHERE active = 1").fetchone()[0]
         return {
             "offline_mode": self.config.privacy.offline_mode,
             "confirm_web_queries": self.config.privacy.confirm_web_queries,
             "chat_model": self.config.ollama.chat_model,
             "embed_model": self.config.ollama.embed_model,
             "ollama": ollama_info,
+            "voice": {
+                "stt_enabled": self.config.voice.enabled,
+                "tts_enabled": self.config.voice.tts_enabled,
+                "tts_ready": self.tts.is_ready(),
+                "tts_voice": self.config.voice.tts_voice,
+            },
             "counts": {
                 "documents": doc_count,
                 "memories": mem_count,
                 "open_tasks": task_count,
+                "habits": habit_count,
             },
         }
 
@@ -342,6 +358,32 @@ class AssistantEngine:
             pending_action = self.request_forget(query=parsed.query)
             sources["pending_action"] = pending_action
             reply = f"Confirmation required before deleting items matching `{parsed.query}`."
+        elif parsed.kind == "daily_briefing":
+            reply = self.get_daily_briefing()["markdown"]
+        elif parsed.kind == "add_habit":
+            hid = self.add_habit(title=parsed.title, frequency=parsed.frequency)
+            reply = f"Added **{parsed.frequency}** habit **#{hid}**: {parsed.title}."
+        elif parsed.kind == "checkin_habit":
+            try:
+                updated = self.checkin_habit(
+                    habit_id=parsed.task_id,
+                    title_query=parsed.query or None,
+                )
+                reply = f"Checked in **{updated['title']}** — current streak: **{updated['streak']}**."
+            except KeyError:
+                reply = "No matching active habit found to check in."
+        elif parsed.kind == "list_habits":
+            habits = self.get_habits()
+            if not habits:
+                reply = "You have no active habits yet."
+            else:
+                lines = [
+                    f"- **#{h['id']}** {h['title']} [{h['frequency']}] — "
+                    + ("done" if h["done_today"] else "pending")
+                    + f" (streak: {h['streak']})"
+                    for h in habits[:10]
+                ]
+                reply = "### Active Habits\n" + "\n".join(lines)
         else:
             return None
 
@@ -548,6 +590,31 @@ class AssistantEngine:
             payload={"task_id": task_id},
         )
 
+    def add_habit(self, title: str, frequency: str = "daily", target_time: str | None = None) -> int:
+        return add_habit(self.conn, title=title, frequency=frequency, target_time=target_time)
+
+    def get_habits(self) -> list[dict]:
+        return list_habits(self.conn)
+
+    def checkin_habit(self, habit_id: int | None = None, title_query: str | None = None) -> dict:
+        return checkin_habit(self.conn, habit_id=habit_id, title_query=title_query)
+
+    def request_delete_habit(self, habit_id: int) -> dict:
+        return request_confirmation(
+            self.conn,
+            action_type="delete_habit",
+            summary=f"Permanently delete habit #{habit_id}",
+            payload={"habit_id": habit_id},
+        )
+
+    def get_daily_briefing(self) -> dict:
+        return daily_briefing(self.conn)
+
+    def export_ics(self, include_habits: bool = True) -> str:
+        ics = export_calendar_ics(self.conn, include_habits=include_habits)
+        log_audit(self.conn, "calendar_export_ics", f"include_habits={include_habits}", approved=True)
+        return ics
+
     def request_delete_file(self, path: str) -> dict:
         safe_path = self.sandbox.validate(path)
         return request_confirmation(
@@ -615,6 +682,9 @@ class AssistantEngine:
             "voice": {
                 "enabled": self.config.voice.enabled,
                 "model": self.config.voice.model,
+                "tts_enabled": self.config.voice.tts_enabled,
+                "tts_ready": self.tts.is_ready(),
+                "tts_voice": self.config.voice.tts_voice,
             },
         }
 
@@ -622,3 +692,8 @@ class AssistantEngine:
         text = self.voice.transcribe_bytes(audio_bytes, suffix=suffix)
         log_audit(self.conn, "voice_transcribe", f"chars={len(text)}", approved=True)
         return text
+
+    def synthesize_speech(self, text: str) -> bytes:
+        wav_bytes = self.tts.synthesize_wav_bytes(text)
+        log_audit(self.conn, "voice_speak", f"bytes={len(wav_bytes)}", approved=True)
+        return wav_bytes

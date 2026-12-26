@@ -33,6 +33,10 @@ voice:
   device: cpu
   compute_type: int8
   language: en
+  tts_enabled: true
+  tts_voice: en_US-lessac-medium
+  voices_dir: data/voices
+  tts_length_scale: 1.0
 persona:
   name: ""
   style: calm_copilot

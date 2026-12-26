@@ -9,13 +9,14 @@ from datetime import date, timedelta
 
 @dataclass(frozen=True)
 class ParsedAction:
-    kind: str  # "add_task" | "complete_task" | "list_tasks" | "remember" | "forget"
+    kind: str  # "add_task" | "complete_task" | "list_tasks" | "remember" | "forget" | "add_habit" | "checkin_habit" | "list_habits" | "daily_briefing"
     title: str = ""
     due_date: str | None = None
     priority: int = 2
     task_id: int | None = None
     query: str = ""
     category: str = "fact"
+    frequency: str = "daily"
 
 
 ADD_TASK_RE = re.compile(
@@ -37,6 +38,22 @@ REMEMBER_RE = re.compile(
 )
 FORGET_RE = re.compile(
     r"^(?:please\s+)?forget\s+(?:about\s+|that\s+|everything\s+about\s+)?(.+)$",
+    re.I,
+)
+DAILY_BRIEFING_RE = re.compile(
+    r"^(?:what(?:'s|\s+is)\s+my\s+(?:plan|schedule|briefing)(?:\s+for)?\s+today|daily\s+(?:plan|briefing)|today(?:'s)?\s+plan)[?!. ]*$",
+    re.I,
+)
+ADD_HABIT_RE = re.compile(
+    r"^(?:please\s+)?(?:add|create|track)\s+(?:a\s+)?(?:(daily|weekly)\s+)?habit(?:\s+to|\s*:)?\s+(.+)$",
+    re.I,
+)
+LIST_HABITS_RE = re.compile(
+    r"^(?:please\s+)?(?:list|show|what\s+are)\s+(?:all\s+)?my\s+habits\b[?!. ]*$",
+    re.I,
+)
+CHECKIN_HABIT_RE = re.compile(
+    r"^(?:please\s+)?(?:did|completed|check\s*in|done)\s+habit\s+(.+)$",
     re.I,
 )
 
@@ -75,6 +92,32 @@ def parse_natural_action(prompt: str) -> ParsedAction | None:
 
     if LIST_TASKS_RE.match(text):
         return ParsedAction(kind="list_tasks")
+
+    if DAILY_BRIEFING_RE.match(text):
+        return ParsedAction(kind="daily_briefing")
+
+    if LIST_HABITS_RE.match(text):
+        return ParsedAction(kind="list_habits")
+
+    chk_m = CHECKIN_HABIT_RE.match(text)
+    if chk_m:
+        raw_ref = chk_m.group(1).strip().rstrip(".!")
+        if raw_ref.lstrip("#").isdigit():
+            return ParsedAction(kind="checkin_habit", task_id=int(raw_ref.lstrip("#")))
+        return ParsedAction(kind="checkin_habit", query=raw_ref)
+
+    hab_m = ADD_HABIT_RE.match(text)
+    if hab_m:
+        freq = (hab_m.group(1) or "").lower().strip()
+        raw_title = hab_m.group(2).strip().rstrip(".!")
+        if not freq:
+            if re.search(r"\bweekly\b", raw_title, re.I):
+                freq = "weekly"
+            else:
+                freq = "daily"
+        clean_title = re.sub(r"\b(daily|weekly|every\s+day)\b", "", raw_title, flags=re.I).strip(" ,:-")
+        if clean_title:
+            return ParsedAction(kind="add_habit", title=clean_title, frequency=freq)
 
     done_m = DONE_TASK_RE.match(text)
     if done_m:

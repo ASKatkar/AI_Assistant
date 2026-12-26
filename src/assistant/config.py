@@ -66,6 +66,10 @@ class VoiceConfig(BaseModel):
     device: str = "cpu"
     compute_type: str = "int8"
     language: str = "en"
+    tts_enabled: bool = True
+    tts_voice: str = "en_US-lessac-medium"
+    voices_dir: str = "data/voices"
+    tts_length_scale: float = 1.0
 
 
 class PersonaConfig(BaseModel):
@@ -112,6 +116,10 @@ class AssistantConfig(BaseModel):
     @property
     def resolved_ignore_file(self) -> Path:
         return self.resolve_path(self.storage.ignore_file)
+
+    @property
+    def resolved_voices_dir(self) -> Path:
+        return self.resolve_path(self.voice.voices_dir)
 
     @property
     def resolved_allowed_roots(self) -> list[Path]:

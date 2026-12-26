@@ -155,6 +155,19 @@ def cli_entry(argv: list[str] | None = None) -> int:
     p_task_add.add_argument("--priority", type=int, default=2)
     p_task_done = task_sub.add_parser("done")
     p_task_done.add_argument("id", type=int)
+    p_task_ics = task_sub.add_parser("export-ics", help="Export tasks and habits to an .ics calendar file")
+    p_task_ics.add_argument("--out", default="personal_ai_schedule.ics")
+
+    p_habit = sub.add_parser("habit", help="Manage daily/weekly habits")
+    habit_sub = p_habit.add_subparsers(dest="habit_cmd", required=True)
+    habit_sub.add_parser("list")
+    p_habit_add = habit_sub.add_parser("add")
+    p_habit_add.add_argument("title")
+    p_habit_add.add_argument("--frequency", default="daily", choices=["daily", "weekly"])
+    p_habit_chk = habit_sub.add_parser("checkin")
+    p_habit_chk.add_argument("id", type=int)
+
+    sub.add_parser("today", help="Show today's daily planner briefing")
 
     p_audit = sub.add_parser("audit", help="Show recent audit log events")
     p_audit.add_argument("--last", type=int, default=20)
@@ -197,6 +210,25 @@ def cli_entry(argv: list[str] | None = None) -> int:
             elif args.task_cmd == "done":
                 engine.set_task_status(args.id, "done")
                 console.print(f"Marked task #{args.id} done")
+            elif args.task_cmd == "export-ics":
+                from pathlib import Path
+
+                out_path = Path(args.out)
+                out_path.write_text(engine.export_ics(), encoding="utf-8")
+                console.print(f"Exported calendar to {out_path.resolve()}")
+        elif args.command == "habit":
+            if args.habit_cmd == "list":
+                for h in engine.get_habits():
+                    state = "done" if h["done_today"] else "pending"
+                    console.print(f"#{h['id']} [{h['frequency']}] {h['title']} ({state}, streak={h['streak']})")
+            elif args.habit_cmd == "add":
+                hid = engine.add_habit(args.title, frequency=args.frequency)
+                console.print(f"Created habit #{hid}")
+            elif args.habit_cmd == "checkin":
+                updated = engine.checkin_habit(habit_id=args.id)
+                console.print(f"Checked in #{updated['id']} {updated['title']} (streak={updated['streak']})")
+        elif args.command == "today":
+            console.print(Markdown(engine.get_daily_briefing()["markdown"]))
         elif args.command == "audit":
             for ev in engine.get_audit_logs(limit=args.last):
                 console.print(f"[{ev['created_at']}] {ev['event_type']}: {ev['detail']} (approved={ev['approved']})")

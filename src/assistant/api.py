@@ -11,7 +11,7 @@ from typing import Iterator
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -59,6 +59,16 @@ class OfflineSettingRequest(BaseModel):
 
 class ProfileUpdateRequest(BaseModel):
     content: str
+
+
+class HabitCreateRequest(BaseModel):
+    title: str = Field(min_length=1)
+    frequency: str = "daily"
+    target_time: str | None = None
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1)
 
 
 def create_app(config_path: str | Path | None = None) -> FastAPI:
@@ -211,6 +221,44 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
         pending = engine.request_delete_task(task_id)
         return {"status": "confirmation_required", "pending_action": pending}
 
+    @app.get("/api/tasks/export.ics")
+    def export_tasks_ics(include_habits: bool = Query(default=True)) -> Response:
+        ics = engine.export_ics(include_habits=include_habits)
+        return Response(
+            content=ics,
+            media_type="text/calendar",
+            headers={"Content-Disposition": 'attachment; filename="personal_ai_schedule.ics"'},
+        )
+
+    @app.get("/api/planner/today")
+    def planner_today() -> dict:
+        return engine.get_daily_briefing()
+
+    @app.get("/api/habits")
+    def get_habits() -> dict:
+        return {"habits": engine.get_habits()}
+
+    @app.post("/api/habits")
+    def create_habit(req: HabitCreateRequest) -> dict:
+        habit_id = engine.add_habit(
+            title=req.title,
+            frequency=req.frequency,
+            target_time=req.target_time,
+        )
+        return {"id": habit_id, "status": "created"}
+
+    @app.post("/api/habits/{habit_id}/checkin")
+    def checkin_habit(habit_id: int) -> dict:
+        try:
+            return engine.checkin_habit(habit_id=habit_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/habits/{habit_id}")
+    def delete_habit(habit_id: int) -> dict:
+        pending = engine.request_delete_habit(habit_id)
+        return {"status": "confirmation_required", "pending_action": pending}
+
     @app.get("/api/documents")
     def list_docs() -> dict:
         return {"documents": engine.get_documents()}
@@ -272,6 +320,16 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
         try:
             text = engine.transcribe_audio(raw, suffix=suffix)
             return {"text": text}
+        except VoiceUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/voice/speak")
+    def speak_voice(req: SpeakRequest) -> Response:
+        try:
+            wav_bytes = engine.synthesize_speech(req.text)
+            return Response(content=wav_bytes, media_type="audio/wav")
         except VoiceUnavailableError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:

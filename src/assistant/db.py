@@ -68,6 +68,23 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS habits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    frequency TEXT DEFAULT 'daily',
+    target_time TEXT,
+    active INTEGER DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS habit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+    done_date TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(habit_id, done_date)
+);
+
 CREATE TABLE IF NOT EXISTS web_cache (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     query TEXT NOT NULL,
@@ -135,6 +152,59 @@ CREATE INDEX IF NOT EXISTS idx_response_cache_key ON response_cache(cache_key);
 """
 
 
+def _migrate_legacy_habits(conn: sqlite3.Connection) -> None:
+    """Safely upgrade older habits/habit_logs schemas if present on disk."""
+    habit_cols = {r["name"] for r in conn.execute("PRAGMA table_info(habits)").fetchall()}
+    if habit_cols and "title" not in habit_cols:
+        conn.execute("ALTER TABLE habits RENAME TO habits_legacy")
+        conn.execute(
+            """
+            CREATE TABLE habits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                frequency TEXT DEFAULT 'daily',
+                target_time TEXT,
+                active INTEGER DEFAULT 1,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        src_col = "name" if "name" in habit_cols else "''"
+        conn.execute(
+            f"INSERT INTO habits (id, title, frequency, created_at) "
+            f"SELECT id, {src_col}, COALESCE(frequency, 'daily'), created_at FROM habits_legacy"
+        )
+        conn.execute("DROP TABLE habits_legacy")
+    elif habit_cols:
+        if "target_time" not in habit_cols:
+            conn.execute("ALTER TABLE habits ADD COLUMN target_time TEXT")
+        if "active" not in habit_cols:
+            conn.execute("ALTER TABLE habits ADD COLUMN active INTEGER DEFAULT 1")
+
+    log_cols = {r["name"] for r in conn.execute("PRAGMA table_info(habit_logs)").fetchall()}
+    if log_cols and "done_date" not in log_cols:
+        conn.execute("ALTER TABLE habit_logs RENAME TO habit_logs_legacy")
+        conn.execute(
+            """
+            CREATE TABLE habit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+                done_date TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(habit_id, done_date)
+            )
+            """
+        )
+        if "completed_date" in log_cols:
+            conn.execute(
+                "INSERT OR IGNORE INTO habit_logs (id, habit_id, done_date, created_at) "
+                "SELECT id, habit_id, completed_date, created_at FROM habit_logs_legacy"
+            )
+        conn.execute("DROP TABLE habit_logs_legacy")
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_habit_logs_habit_date ON habit_logs(habit_id, done_date)")
+
+
 def get_connection(db_path: str | Path) -> sqlite3.Connection:
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +218,7 @@ def get_connection(db_path: str | Path) -> sqlite3.Connection:
 def init_db(db_path: str | Path) -> sqlite3.Connection:
     conn = get_connection(db_path)
     conn.executescript(SCHEMA_SQL)
+    _migrate_legacy_habits(conn)
     conn.execute("INSERT OR IGNORE INTO app_meta (key, value) VALUES ('context_version', '1')")
     conn.commit()
     return conn
@@ -229,7 +300,7 @@ def cleanup_expired_web_cache(conn: sqlite3.Connection, ttl_hours: int = 24) -> 
 def check_db_health(conn: sqlite3.Connection) -> dict:
     integrity_row = conn.execute("PRAGMA integrity_check").fetchone()
     integrity = integrity_row[0] if integrity_row else "unknown"
-    tables = ("documents", "chunks", "memories", "tasks", "web_cache", "response_cache", "audit_log")
+    tables = ("documents", "chunks", "memories", "tasks", "habits", "habit_logs", "web_cache", "response_cache", "audit_log")
     counts = {
         tbl: int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
         for tbl in tables

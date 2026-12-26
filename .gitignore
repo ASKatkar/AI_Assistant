@@ -25,6 +25,8 @@ data/memory/*
 data/notes/*
 !data/notes/.gitkeep
 !data/notes/welcome.example.md
+data/voices/*
+!data/voices/.gitkeep
 
 # Local personal config & ignore list (may contain local folder paths or forgotten filenames)
 config.yaml

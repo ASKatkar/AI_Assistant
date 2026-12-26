@@ -31,6 +31,9 @@
   let conversationId = null;
   let offlineMode = false;
   let ttsEnabled = false;
+  let piperReady = false;
+  let activeAudio = null;
+  let activeAudioUrl = null;
   let idleTimer = null;
   let activeAbortController = null;
   let isStreaming = false;
@@ -195,9 +198,22 @@
 
   clearAnswerBtn.addEventListener("click", clearAnswerPanel);
 
-  function speakText(text) {
-    if (!ttsEnabled || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
+  function stopSpeechPlayback() {
+    if (activeAudio) {
+      activeAudio.pause();
+      activeAudio = null;
+    }
+    if (activeAudioUrl) {
+      URL.revokeObjectURL(activeAudioUrl);
+      activeAudioUrl = null;
+    }
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
+  function speakBrowserFallback(text) {
+    if (!("speechSynthesis" in window)) return;
     const cleaned = text.replace(/https?:\/\/\S+/g, "").slice(0, 600);
     if (!cleaned.trim()) return;
     const utter = new SpeechSynthesisUtterance(cleaned);
@@ -205,6 +221,43 @@
     utter.onstart = () => setOrbState("speaking");
     utter.onend = () => setOrbState("helpful", 3500);
     window.speechSynthesis.speak(utter);
+  }
+
+  async function speakText(text) {
+    if (!ttsEnabled) return;
+    stopSpeechPlayback();
+    const cleaned = text.replace(/https?:\/\/\S+/g, "").trim();
+    if (!cleaned) return;
+
+    if (piperReady) {
+      try {
+        setOrbState("speaking");
+        const resp = await fetch("/api/voice/speak", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: cleaned }),
+        });
+        if (!resp.ok) throw new Error(`TTS HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        if (!ttsEnabled) return;
+        activeAudioUrl = URL.createObjectURL(blob);
+        activeAudio = new Audio(activeAudioUrl);
+        activeAudio.onended = () => {
+          stopSpeechPlayback();
+          setOrbState("helpful", 3500);
+        };
+        activeAudio.onerror = () => {
+          stopSpeechPlayback();
+          setOrbState("standby");
+        };
+        await activeAudio.play();
+        return;
+      } catch {
+        stopSpeechPlayback();
+      }
+    }
+
+    speakBrowserFallback(cleaned);
   }
 
   function renderSources(sources, originalPrompt) {
@@ -382,9 +435,7 @@
       activeAbortController.abort();
       activeAbortController = null;
     }
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    stopSpeechPlayback();
     setStreaming(false);
     setOrbState("standby");
   }
@@ -625,12 +676,22 @@
       const resp = await fetch("/api/health");
       const data = await resp.json();
       offlineMode = Boolean(data.offline_mode);
+      piperReady = Boolean(data.voice?.tts_ready);
       body.classList.toggle("is-offline", offlineMode);
       networkLabel.textContent = offlineMode ? "Offline Lock" : "Online Mode";
       modelBadge.textContent = data.ollama?.running ? data.chat_model : `${data.chat_model} (Ollama off)`;
+      updateTtsLabel();
     } catch {
       modelBadge.textContent = "Disconnected";
     }
+  }
+
+  function updateTtsLabel() {
+    if (!ttsEnabled) {
+      ttsLabel.textContent = "Voice Reply: Off";
+      return;
+    }
+    ttsLabel.textContent = piperReady ? "Voice Reply: Piper" : "Voice Reply: On";
   }
 
   offlineToggle.addEventListener("click", async () => {
@@ -647,9 +708,9 @@
 
   ttsToggle.addEventListener("click", () => {
     ttsEnabled = !ttsEnabled;
-    ttsLabel.textContent = ttsEnabled ? "Voice Reply: On" : "Voice Reply: Off";
-    if (!ttsEnabled && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
+    updateTtsLabel();
+    if (!ttsEnabled) {
+      stopSpeechPlayback();
     }
   });
 
@@ -699,28 +760,77 @@
         drawerContent.appendChild(el);
       });
     } else if (tab === "tasks") {
-      const data = await (await fetch("/api/tasks")).json();
+      drawerTitle.textContent = "Planner & Habits";
+      const [tasksRes, habitsRes] = await Promise.all([
+        (await fetch("/api/tasks")).json(),
+        (await fetch("/api/habits")).json(),
+      ]);
       drawerContent.innerHTML = "";
-      const form = document.createElement("form");
-      form.className = "drawer-form";
-      form.innerHTML = '<input class="drawer-input" placeholder="New task..." required /><button class="btn-sm primary" type="submit">Add</button>';
-      form.onsubmit = async (e) => {
+
+      const toolbar = document.createElement("div");
+      toolbar.className = "drawer-row";
+
+      const planBtn = document.createElement("button");
+      planBtn.className = "btn-sm primary";
+      planBtn.textContent = "Today's Plan";
+      planBtn.onclick = async () => {
+        const plan = await (await fetch("/api/planner/today")).json();
+        showAnswerPanel("Today's Plan");
+        answerBody.innerHTML = renderMarkdown(plan.markdown);
+        setOrbState("helpful", 3500);
+      };
+
+      const icsLink = document.createElement("a");
+      icsLink.className = "btn-sm";
+      icsLink.href = "/api/tasks/export.ics";
+      icsLink.download = "personal_ai_schedule.ics";
+      icsLink.textContent = "Export .ics";
+      icsLink.style.textDecoration = "none";
+
+      toolbar.appendChild(planBtn);
+      toolbar.appendChild(icsLink);
+      drawerContent.appendChild(toolbar);
+
+      const taskForm = document.createElement("form");
+      taskForm.className = "drawer-form-stack";
+      taskForm.innerHTML =
+        '<div class="drawer-row">' +
+        '<input class="drawer-input" placeholder="New task..." required />' +
+        '<button class="btn-sm primary" type="submit">Add</button>' +
+        '</div>' +
+        '<div class="drawer-row">' +
+        '<input class="drawer-input" type="date" title="Due date" />' +
+        '<select class="drawer-select" title="Priority">' +
+        '<option value="1">High</option><option value="2" selected>Medium</option><option value="3">Low</option>' +
+        '</select></div>';
+      taskForm.onsubmit = async (e) => {
         e.preventDefault();
-        const val = form.querySelector("input").value.trim();
-        if (!val) return;
+        const inputs = taskForm.querySelectorAll("input");
+        const title = inputs[0].value.trim();
+        const dueDate = inputs[1].value || null;
+        const prio = Number(taskForm.querySelector("select").value);
+        if (!title) return;
         await fetch("/api/tasks", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: val }),
+          body: JSON.stringify({ title, due_date: dueDate, priority: prio }),
         });
         openDrawer("tasks");
       };
-      drawerContent.appendChild(form);
+      drawerContent.appendChild(taskForm);
 
-      (data.tasks || []).forEach((t) => {
+      const taskHeading = document.createElement("div");
+      taskHeading.className = "drawer-section-title";
+      taskHeading.textContent = "Tasks";
+      drawerContent.appendChild(taskHeading);
+
+      (tasksRes.tasks || []).forEach((t) => {
         const el = document.createElement("div");
         el.className = "drawer-item";
-        el.innerHTML = `<div><div>${escapeHtml(t.title)}</div><div class="drawer-meta">#${t.id} · ${escapeHtml(t.status)}</div></div>`;
+        const dueStr = t.due_date ? ` · due ${escapeHtml(t.due_date)}` : "";
+        el.innerHTML = `<div><div>${escapeHtml(t.title)}</div><div class="drawer-meta">#${t.id} · ${escapeHtml(t.status)} · p${t.priority}${dueStr}</div></div>`;
+        const btns = document.createElement("div");
+        btns.className = "action-btns";
         const btn = document.createElement("button");
         btn.className = "btn-sm";
         btn.textContent = t.status === "done" ? "Reopen" : "Done";
@@ -732,7 +842,80 @@
           });
           openDrawer("tasks");
         };
-        el.appendChild(btn);
+        const del = document.createElement("button");
+        del.className = "btn-sm danger";
+        del.textContent = "Del";
+        del.onclick = async () => {
+          const d = await (await fetch(`/api/tasks/${t.id}`, { method: "DELETE" })).json();
+          if (d.status === "confirmation_required") {
+            showAnswerPanel(`Delete task #${t.id}`);
+            answerBody.innerHTML = renderMarkdown("Confirm task deletion below.");
+            renderPendingActionBanner(d.pending_action);
+            drawer.classList.add("hidden");
+          }
+        };
+        btns.appendChild(btn);
+        btns.appendChild(del);
+        el.appendChild(btns);
+        drawerContent.appendChild(el);
+      });
+
+      const habitHeading = document.createElement("div");
+      habitHeading.className = "drawer-section-title";
+      habitHeading.textContent = "Habits & Streaks";
+      drawerContent.appendChild(habitHeading);
+
+      const habitForm = document.createElement("form");
+      habitForm.className = "drawer-form";
+      habitForm.innerHTML =
+        '<input class="drawer-input" placeholder="New habit (e.g. DSA practice)..." required />' +
+        '<select class="drawer-select"><option value="daily">Daily</option><option value="weekly">Weekly</option></select>' +
+        '<button class="btn-sm primary" type="submit">Add</button>';
+      habitForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const title = habitForm.querySelector("input").value.trim();
+        const freq = habitForm.querySelector("select").value;
+        if (!title) return;
+        await fetch("/api/habits", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, frequency: freq }),
+        });
+        openDrawer("tasks");
+      };
+      drawerContent.appendChild(habitForm);
+
+      (habitsRes.habits || []).forEach((h) => {
+        const el = document.createElement("div");
+        el.className = "drawer-item";
+        el.innerHTML =
+          `<div><div>${escapeHtml(h.title)}<span class="streak-pill">${h.streak}d streak</span></div>` +
+          `<div class="drawer-meta">#${h.id} · ${escapeHtml(h.frequency)} · ${h.done_today ? "Done today" : "Pending"}</div></div>`;
+        const btns = document.createElement("div");
+        btns.className = "action-btns";
+        const chk = document.createElement("button");
+        chk.className = "btn-sm primary";
+        chk.textContent = h.done_today ? "Checked" : "Check in";
+        chk.disabled = Boolean(h.done_today);
+        chk.onclick = async () => {
+          await fetch(`/api/habits/${h.id}/checkin`, { method: "POST" });
+          openDrawer("tasks");
+        };
+        const del = document.createElement("button");
+        del.className = "btn-sm danger";
+        del.textContent = "Del";
+        del.onclick = async () => {
+          const d = await (await fetch(`/api/habits/${h.id}`, { method: "DELETE" })).json();
+          if (d.status === "confirmation_required") {
+            showAnswerPanel(`Delete habit #${h.id}`);
+            answerBody.innerHTML = renderMarkdown("Confirm habit deletion below.");
+            renderPendingActionBanner(d.pending_action);
+            drawer.classList.add("hidden");
+          }
+        };
+        btns.appendChild(chk);
+        btns.appendChild(del);
+        el.appendChild(btns);
         drawerContent.appendChild(el);
       });
     } else if (tab === "notes") {

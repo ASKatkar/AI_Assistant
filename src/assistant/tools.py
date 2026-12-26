@@ -170,6 +170,12 @@ def execute_tier3_action(
         if cur.rowcount > 0:
             bump_context_version(conn)
         result = {"deleted_tasks": cur.rowcount}
+    elif action_type == "delete_habit":
+        cur = conn.execute("DELETE FROM habits WHERE id = ?", (int(payload["habit_id"]),))
+        conn.commit()
+        if cur.rowcount > 0:
+            bump_context_version(conn)
+        result = {"deleted_habits": cur.rowcount}
     elif action_type == "forget_memory":
         result = forget(
             conn,
